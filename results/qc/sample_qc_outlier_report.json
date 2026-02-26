@@ -1,0 +1,42 @@
+{
+  "method": "percentile",
+  "thresholds": {
+    "missingness_rate": {
+      "lo": 0.0,
+      "hi": 0.0,
+      "method": "percentile",
+      "q_lo": 0.01,
+      "q_hi": 0.99
+    },
+    "total_expression": {
+      "lo": 127166.05577499868,
+      "hi": 140341.63222500103,
+      "method": "percentile",
+      "q_lo": 0.01,
+      "q_hi": 0.99
+    },
+    "median": {
+      "lo": 7.21075,
+      "hi": 8.03095,
+      "method": "percentile",
+      "q_lo": 0.01,
+      "q_hi": 0.99
+    },
+    "iqr": {
+      "lo": 5.871675,
+      "hi": 7.685556249999999,
+      "method": "percentile",
+      "q_lo": 0.01,
+      "q_hi": 0.99
+    },
+    "pct_genes_above_threshold": {
+      "lo": 0.8209449585971749,
+      "hi": 0.8962859230394544,
+      "method": "percentile",
+      "q_lo": 0.01,
+      "q_hi": 0.99
+    }
+  },
+  "n_outliers": 27,
+  "outlier_frac": 0.046875
+}

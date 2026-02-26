@@ -1,0 +1,7 @@
+{
+  "pca_n_components": 10,
+  "explained_variance_ratio_sum": 0.4468524883128707,
+  "n_pca_outliers_flagged": 0,
+  "pca_outlier_frac": 0.0,
+  "genes_used_for_pca": 5000
+}

@@ -1,0 +1,14 @@
+{
+  "n_samples": 576,
+  "n_genes": 20530,
+  "dtype_example": "float64",
+  "n_nan": 0,
+  "nan_frac": 0.0,
+  "n_inf": 0,
+  "min_value": 0.0,
+  "max_value": 20.4503,
+  "nonnegative_ok": true,
+  "sample_sum_min": 125053.59780000041,
+  "sample_sum_median": 134089.8075000003,
+  "sample_sum_max": 141271.73270000063
+}
