@@ -1,0 +1,19 @@
+[project]
+name = "luad-survival-biomarkers"
+version = "0.1.0"
+description = "TCGA LUAD survival biomarker analysis scaffold"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "requests",
+  "pandas",
+  "pyyaml",
+  "jupyterlab",
+  "ipykernel",
+  "pyarrow>=23.0.0",
+  "scikit-learn>=1.8.0",
+  "matplotlib>=3.10.8",
+]
+
+[tool.uv]
+package = false

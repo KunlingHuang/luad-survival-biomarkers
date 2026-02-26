@@ -1,0 +1,12 @@
+xena:
+  hub: https://tcga.xenahubs.net
+  datasets:
+    luad_survival:
+      name: LUAD_survival.txt
+      url: https://tcga-xena-hub.s3.us-east-1.amazonaws.com/download/survival%2FLUAD_survival.txt
+    luad_hiseqv2:
+      name: HiSeqV2.gz
+      url: https://tcga-xena-hub.s3.us-east-1.amazonaws.com/download/TCGA.LUAD.sampleMap%2FHiSeqV2.gz
+    luad_clinical_matrix:
+      name: LUAD_clinicalMatrix
+      url: https://tcga-xena-hub.s3.us-east-1.amazonaws.com/download/TCGA.LUAD.sampleMap%2FLUAD_clinicalMatrix

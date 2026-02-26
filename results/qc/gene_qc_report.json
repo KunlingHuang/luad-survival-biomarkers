@@ -1,0 +1,10 @@
+{
+  "genes_before": 20530,
+  "genes_after_missing_var": 20193,
+  "genes_topN": 5000,
+  "dropped_genes_missing": 0,
+  "dropped_genes_lowvar": 337,
+  "max_gene_missing_frac": 0.1,
+  "min_gene_var": 1e-06,
+  "keep_top_n_by_var": 5000
+}

@@ -1,0 +1,12 @@
+{
+  "gene_missing_frac_mean": 0.0,
+  "gene_missing_frac_max": 0.0,
+  "sample_missing_frac_mean": 0.0,
+  "sample_missing_frac_max": 0.0,
+  "genes_before": 20530,
+  "genes_after": 20198,
+  "samples_before": 576,
+  "samples_after": 576,
+  "dropped_samples_count": 0,
+  "dropped_genes_count": 332
+}
