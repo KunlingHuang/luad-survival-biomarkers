@@ -9,6 +9,21 @@ import pandas as pd
 import requests
 import yaml
 
+NOTEBOOK_INPUTS = {
+    "surv": "LUAD_survival.txt",
+    "clin": "LUAD_clinicalMatrix",
+    "expr": "HiSeqV2.gz",
+}
+
+
+def find_repo_root(start: Path) -> Path:
+    cur = start.resolve()
+    while cur != cur.parent:
+        if (cur / ".git").exists():
+            return cur
+        cur = cur.parent
+    raise SystemExit("Could not find repository root (.git). Run inside the repo.")
+
 
 def download_file(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +59,11 @@ def main() -> None:
         default=0,
         help="If >0, preview the first N rows with pandas",
     )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Download all datasets in config (default: only notebook-required files).",
+    )
     args = parser.parse_args()
 
     config_path = Path(args.config)
@@ -54,8 +74,28 @@ def main() -> None:
     if not datasets:
         raise SystemExit("No datasets found in config.")
 
-    out_dir = Path(args.out_dir)
-    for key, meta in datasets.items():
+    repo_root = find_repo_root(Path.cwd())
+    out_dir = (repo_root / args.out_dir).resolve()
+    if args.all:
+        selected = datasets.items()
+    else:
+        required_names = set(NOTEBOOK_INPUTS.values())
+        selected = [
+            (key, meta)
+            for key, meta in datasets.items()
+            if (meta.get("name") or Path(meta.get("url", "")).name) in required_names
+        ]
+        found_names = {
+            (meta.get("name") or Path(meta.get("url", "")).name)
+            for _, meta in selected
+        }
+        missing = sorted(required_names - found_names)
+        if missing:
+            raise SystemExit(
+                "Missing notebook-required datasets in config: " + ", ".join(missing)
+            )
+
+    for key, meta in selected:
         url = meta.get("url")
         name = meta.get("name") or Path(url).name
         if not url:

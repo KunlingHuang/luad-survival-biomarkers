@@ -2,282 +2,322 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-from sklearn.decomposition import PCA
+
+from .tcga_ids import tcga_patient_id, tcga_sample_type_code
 
 
-@dataclass
+@dataclass(frozen=True)
 class ExpressionQCConfig:
-    # ---------- Sample-level QC ----------
-    low_expr_threshold: float = 0.1          # "percent genes above low threshold"
-    outlier_method: str = "percentile"       # {"percentile","robust_z"}
-    percentile_lo: float = 0.01
-    percentile_hi: float = 0.99
-    robust_z_thresh: float = 4.0             # robust z-score threshold (MAD-based)
-
-    # ---------- Gene-level QC/filtering ----------
-    max_gene_missing_frac: float = 0.10      # drop genes missing in >10% samples
-    min_gene_var: float = 1e-6               # drop near-constant genes
-    keep_top_n_by_var: int = 5000            # keep top N genes by variance for Day 2
-
-    # ---------- PCA sanity ----------
-    pca_n_components: int = 10
-    pca_genes_for_fit: int = 5000            # PCA uses top variance genes (speed + stability)
-    pca_outlier_z: float = 5.0               # diagnostic-only, for "flagging"
+    dedup_method: str = "n_non_missing"
+    rz_thresh: float = 4.0
+    pct_lo: float = 0.01
+    pct_hi: float = 0.99
+    max_missing: float = 0.10
+    min_var: float = 1e-6
+    top_n_var: int | None = None
+    pca_n_components: int = 5
+    random_seed: int = 42
 
 
-ID_COLS = ("sample", "patient_id", "sample_type")
-
-
-def _gene_columns(df: pd.DataFrame) -> List[str]:
-    return [c for c in df.columns if c not in ID_COLS]
-
-
-def _mad(x: np.ndarray) -> float:
-    # Median Absolute Deviation, robust scale estimator
-    med = np.nanmedian(x)
-    return np.nanmedian(np.abs(x - med))
-
-
-def _robust_z(x: np.ndarray) -> np.ndarray:
-    # robust z = (x - median) / (1.4826*MAD)
-    med = np.nanmedian(x)
-    mad = _mad(x)
-    denom = 1.4826 * mad if mad > 0 else np.nan
-    return (x - med) / (denom + 1e-12)
-
-
-# --------------------------
-# Sample-level QC
-# --------------------------
-def compute_sample_qc_metrics(expr_t: pd.DataFrame, cfg: ExpressionQCConfig) -> pd.DataFrame:
+def xena_expr_to_samples_by_genes(
+    expr_df: pd.DataFrame,
+    gene_col: str | None = None,
+) -> pd.DataFrame:
     """
-    Computes per-sample metrics on log2(x+1) RSEM matrix (samples x genes).
-
-    Metrics:
-      - missingness_rate: fraction of NA genes
-      - total_expression: sum across genes (log-space sum; used as a proxy sanity check)
-      - median: median expression across genes
-      - iqr: IQR across genes
-      - pct_genes_above_threshold: percent genes > cfg.low_expr_threshold
+    Convert Xena expression matrix from genes x samples to samples x genes.
     """
-    gene_cols = _gene_columns(expr_t)
-    X = expr_t[gene_cols]
+    if gene_col is None:
+        gene_col = expr_df.columns[0]
+    if gene_col not in expr_df.columns:
+        raise ValueError(f"gene_col '{gene_col}' is not in expression columns")
 
-    missingness = X.isna().mean(axis=1)
-    total_expr = X.sum(axis=1, skipna=True)
-    med = X.median(axis=1, skipna=True)
-    q75 = X.quantile(0.75, axis=1, interpolation="linear")
-    q25 = X.quantile(0.25, axis=1, interpolation="linear")
-    iqr = q75 - q25
-    pct_above = (X > cfg.low_expr_threshold).mean(axis=1)
-
-    out = pd.DataFrame({
-        "sample": expr_t["sample"].values,
-        "missingness_rate": missingness.values.astype(float),
-        "total_expression": total_expr.values.astype(float),
-        "median": med.values.astype(float),
-        "iqr": iqr.values.astype(float),
-        "pct_genes_above_threshold": pct_above.values.astype(float),
-    })
-    return out
+    expr2 = expr_df.copy().set_index(gene_col)
+    expr_sg = expr2.T
+    expr_sg.index.name = "sample_id"
+    expr_sg = expr_sg.apply(pd.to_numeric, errors="coerce")
+    return expr_sg
 
 
-def flag_sample_outliers(sample_metrics: pd.DataFrame, cfg: ExpressionQCConfig) -> Tuple[pd.DataFrame, Dict]:
+def build_expression_meta(expr_sg: pd.DataFrame) -> pd.DataFrame:
     """
-    Flags outliers using either:
-      - percentile rule (outside 1st–99th percentile), OR
-      - robust z-score (MAD-based) > cfg.robust_z_thresh
-    Records reasons per sample.
+    Build sample metadata with sample_id, patient_id, sample_type.
     """
-    metrics = ["missingness_rate", "total_expression", "median", "iqr", "pct_genes_above_threshold"]
-    df = sample_metrics.copy()
+    meta = pd.DataFrame({"sample_id": expr_sg.index})
+    meta["patient_id"] = meta["sample_id"].map(tcga_patient_id)
+    meta["sample_type"] = meta["sample_id"].map(tcga_sample_type_code)
+    return meta
 
-    reasons = {s: [] for s in df["sample"].tolist()}
-    thresholds = {}
 
-    if cfg.outlier_method == "percentile":
-        lo_q = cfg.percentile_lo
-        hi_q = cfg.percentile_hi
-        for m in metrics:
-            lo = float(df[m].quantile(lo_q))
-            hi = float(df[m].quantile(hi_q))
-            thresholds[m] = {"lo": lo, "hi": hi, "method": "percentile", "q_lo": lo_q, "q_hi": hi_q}
-            mask_lo = df[m] < lo
-            mask_hi = df[m] > hi
-            for s in df.loc[mask_lo, "sample"]:
-                reasons[s].append(f"{m}<p{int(lo_q*100)}")
-            for s in df.loc[mask_hi, "sample"]:
-                reasons[s].append(f"{m}>p{int(hi_q*100)}")
+def choose_one_sample_per_patient(
+    expr_sg: pd.DataFrame,
+    meta: pd.DataFrame,
+    method: str = "n_non_missing",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Select one representative sample per patient.
+    """
+    if method not in {"n_non_missing", "total_expression"}:
+        raise ValueError("method must be 'n_non_missing' or 'total_expression'")
 
-    elif cfg.outlier_method == "robust_z":
-        for m in metrics:
-            z = _robust_z(df[m].to_numpy(dtype=float))
-            df[f"{m}_robust_z"] = z
-            thr = cfg.robust_z_thresh
-            thresholds[m] = {"abs_z_gt": thr, "method": "robust_z"}
-            mask = np.abs(z) > thr
-            for s in df.loc[mask, "sample"]:
-                reasons[s].append(f"|{m}_rz|>{thr}")
+    df = expr_sg.copy()
+    m = meta.set_index("sample_id", drop=False).reindex(df.index)
+    if not m.index.equals(df.index):
+        raise ValueError("Meta is not aligned to expression sample index.")
+    if m["patient_id"].isna().any():
+        n = int(m["patient_id"].isna().sum())
+        raise ValueError(f"{n} samples missing patient_id; fix barcode parsing first.")
+
+    num = df.select_dtypes(include=[np.number])
+    if num.shape[1] != df.shape[1]:
+        bad = df.columns[~df.columns.isin(num.columns)]
+        print(f"[WARN] Dropping {len(bad)} non-numeric columns for scoring. Example: {list(bad[:5])}")
+
+    if method == "n_non_missing":
+        m["score_primary"] = num.notna().sum(axis=1)
     else:
-        raise ValueError("cfg.outlier_method must be 'percentile' or 'robust_z'")
+        m["score_primary"] = num.sum(axis=1, skipna=True)
 
-    df["is_outlier"] = [len(reasons[s]) > 0 for s in df["sample"]]
-    df["outlier_reasons"] = [",".join(reasons[s]) for s in df["sample"]]
+    m["score_total_expr"] = num.sum(axis=1, skipna=True)
+    m["score_sample_id"] = m["sample_id"]
 
-    report = {
-        "method": cfg.outlier_method,
-        "thresholds": thresholds,
-        "n_outliers": int(df["is_outlier"].sum()),
-        "outlier_frac": float(df["is_outlier"].mean()),
-    }
-    return df, report
-
-
-def plot_sample_qc(sample_metrics: pd.DataFrame, out_dir: Path) -> None:
-    """
-    Generates histograms and boxplots for sample-level metrics.
-    Deliverables:
-      - results/qc/sample_qc_hist_*.png
-      - results/qc/sample_qc_boxplots.png
-    """
-    out_dir.mkdir(parents=True, exist_ok=True)
-    metrics = ["missingness_rate", "total_expression", "median", "iqr", "pct_genes_above_threshold"]
-
-    # Histograms
-    for m in metrics:
-        plt.figure()
-        sample_metrics[m].plot(kind="hist", bins=50)
-        plt.title(f"Sample QC histogram: {m}")
-        plt.xlabel(m)
-        plt.ylabel("count")
-        plt.tight_layout()
-        plt.savefig(out_dir / f"sample_qc_hist_{m}.png", dpi=160)
-        plt.close()
-
-    # Boxplots (single figure)
-    plt.figure(figsize=(10, 4))
-    sample_metrics[metrics].plot(kind="box", rot=35)
-    plt.title("Sample QC boxplots")
-    plt.tight_layout()
-    plt.savefig(out_dir / "sample_qc_boxplots.png", dpi=160)
-    plt.close()
-
-
-def remove_outlier_samples(expr_t: pd.DataFrame, flagged: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """
-    Removes flagged outliers, returns (filtered_expr, removed_samples_table).
-    Deliverable:
-      - results/qc/removed_samples.csv (caller should save)
-    """
-    outliers = flagged.loc[flagged["is_outlier"], ["sample", "outlier_reasons"]].copy()
-    kept = expr_t.merge(outliers[["sample"]], on="sample", how="left", indicator=True)
-    filtered = kept.loc[kept["_merge"] == "left_only", expr_t.columns].copy()
-    removed = outliers.sort_values("sample").reset_index(drop=True)
-    return filtered, removed
-
-
-# --------------------------
-# Gene-level QC/filtering
-# --------------------------
-def gene_filtering(expr_t: pd.DataFrame, cfg: ExpressionQCConfig) -> Tuple[pd.DataFrame, Dict, pd.DataFrame]:
-    """
-    Applies gene-level filtering:
-      - remove genes with missingness > cfg.max_gene_missing_frac
-      - remove genes with variance < cfg.min_gene_var
-      - keep top N genes by variance (cfg.keep_top_n_by_var)
-
-    Returns:
-      - expr_full_filtered: filtered genes (missingness/variance) but NOT topN truncated
-      - report
-      - expr_topN: same but restricted to top N by variance
-    """
-    gene_cols = _gene_columns(expr_t)
-    X = expr_t[gene_cols]
-
-    gene_missing = X.isna().mean(axis=0)
-    gene_var = X.var(axis=0, skipna=True)
-
-    keep = (gene_missing <= cfg.max_gene_missing_frac) & (gene_var >= cfg.min_gene_var)
-    kept_genes = gene_missing.index[keep].tolist()
-
-    expr_full = expr_t[list(ID_COLS) + kept_genes].copy()
-
-    # top N by variance (computed on expr_full)
-    X_full = expr_full[kept_genes]
-    vars_sorted = X_full.var(axis=0, skipna=True).sort_values(ascending=False)
-    top_n = min(cfg.keep_top_n_by_var, len(vars_sorted))
-    top_genes = vars_sorted.head(top_n).index.tolist()
-
-    expr_topN = expr_t[list(ID_COLS) + top_genes].copy()
-
-    report = {
-        "genes_before": int(len(gene_cols)),
-        "genes_after_missing_var": int(len(kept_genes)),
-        "genes_topN": int(len(top_genes)),
-        "dropped_genes_missing": int((gene_missing > cfg.max_gene_missing_frac).sum()),
-        "dropped_genes_lowvar": int((gene_var < cfg.min_gene_var).sum()),
-        "max_gene_missing_frac": float(cfg.max_gene_missing_frac),
-        "min_gene_var": float(cfg.min_gene_var),
-        "keep_top_n_by_var": int(cfg.keep_top_n_by_var),
-    }
-
-    var_table = pd.DataFrame({
-        "gene": vars_sorted.index,
-        "variance": vars_sorted.values,
-        "missing_frac": gene_missing.loc[vars_sorted.index].values,
-        "is_topN": [g in set(top_genes) for g in vars_sorted.index],
-    })
-
-    return expr_full, report, expr_topN, var_table
-
-
-# --------------------------
-# PCA sanity
-# --------------------------
-def pca_sanity(expr_t: pd.DataFrame, cfg: ExpressionQCConfig, random_state: int = 0) -> Tuple[pd.DataFrame, Dict]:
-    """
-    Runs PCA on top-variance genes (for diagnostics).
-    Returns:
-      - pcs: sample + PC scores + flag (diagnostic outlier)
-      - report: explained variance, counts
-    """
-    gene_cols = _gene_columns(expr_t)
-    X = expr_t[gene_cols]
-
-    # choose top variance genes for PCA
-    vars_ = X.var(axis=0, skipna=True).sort_values(ascending=False)
-    top_genes = vars_.head(min(cfg.pca_genes_for_fit, len(vars_))).index.tolist()
-
-    Xp = X[top_genes].copy()
-
-    # impute NaNs with gene medians ONLY for PCA stability
-    med = Xp.median(axis=0, skipna=True)
-    Xp = Xp.fillna(med)
-
-    pca = PCA(
-        n_components=min(cfg.pca_n_components, Xp.shape[0], Xp.shape[1]),
-        random_state=random_state,
+    m_sorted = m.sort_values(
+        ["patient_id", "score_primary", "score_total_expr", "score_sample_id"],
+        ascending=[True, False, False, True],
+        kind="mergesort",
     )
-    scores = pca.fit_transform(Xp.to_numpy())
+    picked = m_sorted.groupby("patient_id", sort=False).head(1)["sample_id"].tolist()
+    return df.loc[picked].copy(), m.loc[picked].copy()
 
-    # diagnostic outlier flag based on PC z-scores
-    z = (scores - scores.mean(axis=0)) / (scores.std(axis=0) + 1e-12)
-    outlier = (np.abs(z) > cfg.pca_outlier_z).any(axis=1)
 
-    pcs = pd.DataFrame(scores, columns=[f"PC{i+1}" for i in range(scores.shape[1])])
-    pcs.insert(0, "sample", expr_t["sample"].values)
-    pcs["pca_outlier_flag"] = outlier
+def select_primary_tumor_expression(
+    expr_sg: pd.DataFrame,
+    meta: pd.DataFrame,
+    method: str = "n_non_missing",
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Keep primary tumors and then deduplicate to one sample per patient.
+    """
+    tumor_ids = meta.loc[meta["sample_type"] == "01", "sample_id"]
+    expr_tumor = expr_sg.loc[expr_sg.index.intersection(tumor_ids)].copy()
+    meta_tumor = meta.loc[meta["sample_id"].isin(expr_tumor.index)].copy()
+    return choose_one_sample_per_patient(expr_tumor, meta_tumor, method=method)
 
-    report = {
-        "pca_n_components": int(scores.shape[1]),
-        "explained_variance_ratio_sum": float(pca.explained_variance_ratio_.sum()),
-        "n_pca_outliers_flagged": int(outlier.sum()),
-        "pca_outlier_frac": float(outlier.mean()),
-        "genes_used_for_pca": int(len(top_genes)),
+
+def robust_z(x: np.ndarray) -> np.ndarray:
+    """
+    Compute robust z-score using median and MAD.
+    """
+    x = np.asarray(x, dtype=float)
+    med = np.nanmedian(x)
+    mad = np.nanmedian(np.abs(x - med))
+    if mad == 0 or np.isnan(mad):
+        return (x - med) * 0.0
+    return 0.6745 * (x - med) / mad
+
+
+def compute_sample_qc(expr_sg: pd.DataFrame) -> pd.DataFrame:
+    """
+    Compute sample-level QC metrics.
+    """
+    qc = pd.DataFrame(index=expr_sg.index)
+    qc.index.name = "sample_id"
+    qc["missing_rate"] = expr_sg.isna().mean(axis=1)
+    qc["total_expression"] = expr_sg.sum(axis=1, skipna=True)
+    qc["median"] = expr_sg.median(axis=1, skipna=True)
+    qc["iqr"] = expr_sg.quantile(0.75, axis=1) - expr_sg.quantile(0.25, axis=1)
+    qc["pct_above_1"] = (expr_sg > 1.0).mean(axis=1)
+
+    for col in ["missing_rate", "total_expression", "median", "iqr", "pct_above_1"]:
+        qc[f"rz_{col}"] = robust_z(qc[col].values)
+    return qc
+
+
+def flag_outliers(
+    qc: pd.DataFrame,
+    rz_thresh: float = 4.0,
+    pct_lo: float = 0.01,
+    pct_hi: float = 0.99,
+) -> pd.DataFrame:
+    """
+    Flag sample outliers by robust-z and percentile rules.
+    """
+    flags = pd.DataFrame(index=qc.index)
+    for col in ["missing_rate", "total_expression", "median", "iqr", "pct_above_1"]:
+        lo, hi = qc[col].quantile([pct_lo, pct_hi])
+        flags[f"{col}_pct"] = (qc[col] < lo) | (qc[col] > hi)
+        flags[f"{col}_rz"] = np.abs(qc[f"rz_{col}"]) > rz_thresh
+    flags["is_outlier"] = flags.any(axis=1)
+    return flags
+
+
+def filter_outlier_samples(
+    expr_sg: pd.DataFrame,
+    qc_flags: pd.DataFrame,
+) -> pd.DataFrame:
+    """
+    Remove samples flagged as outliers.
+    """
+    keep_ids = qc_flags.index[~qc_flags["is_outlier"]]
+    return expr_sg.loc[keep_ids].copy()
+
+
+def gene_qc_filter(
+    expr_sg: pd.DataFrame,
+    max_missing: float = 0.10,
+    min_var: float = 1e-6,
+    top_n_var: int | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Filter genes by missingness and variance (optional top-N cap).
+    """
+    gene_missing = expr_sg.isna().mean(axis=0)
+    gene_var = expr_sg.var(axis=0, skipna=True)
+
+    keep = (gene_missing <= max_missing) & (gene_var >= min_var)
+    kept_genes = gene_missing.index[keep]
+
+    if top_n_var is None:
+        top = kept_genes
+    else:
+        top = gene_var.loc[kept_genes].sort_values(ascending=False).head(top_n_var).index
+
+    info = pd.DataFrame(
+        {
+            "missing_rate": gene_missing,
+            "variance": gene_var,
+            "keep_missing_var": keep,
+            "keep_topN": gene_missing.index.isin(top),
+        }
+    )
+    return expr_sg.loc[:, top].copy(), info
+
+
+def run_expression_pca(
+    expr_qc: pd.DataFrame,
+    n_components: int = 5,
+    random_seed: int = 42,
+) -> pd.DataFrame:
+    """
+    Run PCA diagnostics on QC'ed expression matrix.
+    """
+    from sklearn.decomposition import PCA
+    from sklearn.preprocessing import StandardScaler
+
+    if expr_qc.empty or expr_qc.shape[1] == 0:
+        return pd.DataFrame(index=expr_qc.index)
+
+    X = expr_qc.fillna(expr_qc.median()).values
+    X = StandardScaler(with_mean=True, with_std=True).fit_transform(X)
+
+    n_comp = min(n_components, X.shape[0], X.shape[1])
+    if n_comp < 1:
+        return pd.DataFrame(index=expr_qc.index)
+
+    pca = PCA(n_components=n_comp, random_state=random_seed)
+    Z = pca.fit_transform(X)
+    pca_df = pd.DataFrame(
+        Z,
+        index=expr_qc.index,
+        columns=[f"PC{i+1}" for i in range(Z.shape[1])],
+    )
+    return pca_df
+
+
+def run_expression_qc(
+    expr_raw: pd.DataFrame,
+    cfg: ExpressionQCConfig | None = None,
+    qc_dir: Path | None = None,
+    fig_dir: Path | None = None,
+) -> dict[str, pd.DataFrame | dict]:
+    """
+    Orchestrate full expression QC pipeline.
+
+    Expected outputs:
+      - expr_sg, meta, expr_1, expr_2, expr_qc
+      - sample_qc, sample_flags
+      - gene_info, pca_df
+      - summary
+    """
+    cfg = cfg or ExpressionQCConfig()
+
+    expr_sg = xena_expr_to_samples_by_genes(expr_raw)
+    meta = build_expression_meta(expr_sg)
+
+    expr_1, meta_1 = select_primary_tumor_expression(
+        expr_sg, meta, method=cfg.dedup_method
+    )
+
+    qc = compute_sample_qc(expr_1)
+    flags = flag_outliers(
+        qc, rz_thresh=cfg.rz_thresh, pct_lo=cfg.pct_lo, pct_hi=cfg.pct_hi
+    )
+    qc_out = qc.join(flags)
+    expr_2 = filter_outlier_samples(expr_1, flags)
+
+    top_n = cfg.top_n_var if cfg.top_n_var is not None else expr_2.shape[1]
+    expr_qc, gene_info = gene_qc_filter(
+        expr_2,
+        max_missing=cfg.max_missing,
+        min_var=cfg.min_var,
+        top_n_var=top_n,
+    )
+    pca_df = run_expression_pca(expr_qc, n_components=cfg.pca_n_components, random_seed=cfg.random_seed)
+
+    if qc_dir is not None:
+        qc_dir.mkdir(parents=True, exist_ok=True)
+        qc_out.to_csv(qc_dir / "expression_sample_qc.csv")
+        gene_info.to_csv(qc_dir / "expression_gene_filtering.csv")
+
+    if fig_dir is not None:
+        import matplotlib.pyplot as plt
+
+        fig_dir.mkdir(parents=True, exist_ok=True)
+
+        fig, axes = plt.subplots(2, 2, figsize=(10, 7))
+        axes = axes.ravel()
+        for ax, col in zip(axes, ["missing_rate", "total_expression", "median", "iqr"]):
+            ax.hist(qc[col].dropna(), bins=50)
+            ax.set_title(col)
+        plt.tight_layout()
+        plt.savefig(fig_dir / "expression_qc_hist.png", dpi=150)
+        plt.close(fig)
+
+        if {"PC1", "PC2"}.issubset(pca_df.columns):
+            fig2 = plt.figure(figsize=(6, 5))
+            plt.scatter(pca_df["PC1"], pca_df["PC2"], s=8, alpha=0.7)
+            plt.xlabel("PC1")
+            plt.ylabel("PC2")
+            plt.title("Expression PCA (QC'ed)")
+            plt.tight_layout()
+            plt.savefig(fig_dir / "expression_pca_pc1_pc2.png", dpi=150)
+            plt.close(fig2)
+
+    summary = {
+        "expr_raw_rows": int(expr_raw.shape[0]),
+        "expr_raw_cols": int(expr_raw.shape[1]),
+        "expr_sg_rows": int(expr_sg.shape[0]),
+        "expr_sg_cols": int(expr_sg.shape[1]),
+        "patients_primary_tumor": int(meta.loc[meta["sample_type"] == "01", "patient_id"].nunique()),
+        "rows_after_dedup": int(expr_1.shape[0]),
+        "rows_after_outlier_qc": int(expr_2.shape[0]),
+        "genes_after_qc": int(expr_qc.shape[1]),
+        "n_outliers": int(flags["is_outlier"].sum()),
     }
-    return pcs, report
+
+    return {
+        "expr_sg": expr_sg,
+        "meta": meta,
+        "meta_1": meta_1,
+        "expr_1": expr_1,
+        "sample_qc": qc,
+        "sample_flags": flags,
+        "sample_qc_with_flags": qc_out,
+        "expr_2": expr_2,
+        "expr_qc": expr_qc,
+        "gene_info": gene_info,
+        "pca_df": pca_df,
+        "summary": summary,
+    }
