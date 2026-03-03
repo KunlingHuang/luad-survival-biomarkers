@@ -1,0 +1,38 @@
+{
+  "survival": {
+    "rows_raw": 641,
+    "patients_raw": 519,
+    "rows_qc": 519,
+    "patients_qc": 519,
+    "patients_with_contradictions": 0
+  },
+  "clinical": {
+    "rows_raw": 706,
+    "patients_raw": 584,
+    "samples_raw": 706,
+    "rows_qc": 584,
+    "patients_qc": 584,
+    "patients_with_contradictions": 122
+  },
+  "expression": {
+    "expr_raw_rows": 20530,
+    "expr_raw_cols": 577,
+    "expr_sg_rows": 576,
+    "expr_sg_cols": 20530,
+    "patients_primary_tumor": 515,
+    "rows_after_dedup": 515,
+    "rows_after_outlier_qc": 494,
+    "genes_after_qc": 20187,
+    "n_outliers": 21
+  },
+  "merge": {
+    "patients_survival": 519,
+    "patients_clinical": 584,
+    "patients_expression": 494,
+    "patients_common": 494,
+    "rows_base_merged": 494,
+    "cols_base_merged": 153,
+    "rows_final_merged": 494,
+    "cols_final_merged": 20340
+  }
+}

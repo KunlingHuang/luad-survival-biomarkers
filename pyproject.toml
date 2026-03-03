@@ -10,6 +10,7 @@ dependencies = [
   "pyyaml",
   "jupyterlab",
   "ipykernel",
+  "pytest",
   "pyarrow>=23.0.0",
   "scikit-learn>=1.8.0",
   "matplotlib>=3.10.8",
