@@ -2,4 +2,6 @@ data/raw
 
 results/qc/expression_pca_scores.csv
 data/processed/expression_filtered_full.parquet
+data/processed/analysis_merged.parquet
+data/processed/expr_qc.parquet
 .pytest_cache/
