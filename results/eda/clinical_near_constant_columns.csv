@@ -1,0 +1,14 @@
+column
+ALK_translocation
+ROS1_translocation
+disease_code
+project_code
+is_ffpe
+days_to_initial_pathologic_diagnosis
+_primary_disease
+_primary_site
+_cohort
+informed_consent_verified
+sample_type_id
+tumor_tissue_site
+tumor_type
